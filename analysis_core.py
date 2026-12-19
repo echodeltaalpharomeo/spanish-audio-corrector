@@ -13,6 +13,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 from vosk import Model, KaldiRecognizer, SetLogLevel
 from difflib import SequenceMatcher
+from consonantes import check_word
 
 SetLogLevel(-1)
 _model = None
@@ -139,6 +140,11 @@ def analyze(file_path, category, sentence):
                         "f2": round(f2), "target_f2": round(s2),
                         "flagged": abs(f1 - s1) > 150 or abs(f2 - s2) > 300,
                     })
+        # Diagnóstico consonántico: rr, h muda inicial, s final.
+        word_audio = audio[int(w["start"] * 16000):int(w["end"] * 16000)]
+        cons = check_word(str(w["word"]), word_audio)
+        if cons:
+            entry["consonants"] = cons
         report.append(entry)
 
     # Comparación de la frase dicha con la frase esperada.
@@ -177,11 +183,42 @@ def print_report(result):
             print(f"  '{e['word']}' ({e['vowel']}): F1 {e['f1']}/ref {e['target_f1']}, "
                   f"F2 {e['f2']}/ref {e['target_f2']}{mark}")
 
+    print("\nConsonantes:")
+    hay_consonantes = False
+    for e in result["report"]:
+        cons = e.get("consonants")
+        if not cons:
+            continue
+        hay_consonantes = True
+        for tipo, d in cons.items():
+            if tipo == "rr":
+                if d["ok"]:
+                    print(f"  '{e['word']}' (rr): {d['closures']} cierres, vibrante múltiple bien")
+                else:
+                    print(f"  '{e['word']}' (rr): {d['closures']} cierre(s), suena a vibrante simple")
+            elif tipo == "h":
+                if d["ok"]:
+                    print(f"  '{e['word']}' (h): bien, sin soplo inicial")
+                else:
+                    print(f"  '{e['word']}' (h): empieza con soplo; la h del español es muda")
+            elif tipo == "s":
+                if d["ok"]:
+                    print(f"  '{e['word']}' (s final): bien, la s final se oye")
+                else:
+                    print(f"  '{e['word']}' (s final): la s final apenas se oye")
+    if not hay_consonantes:
+        print("  (sin palabras con rr, h inicial o s final)")
+
     # Resumen: primero palabras, después vocales, como máximo dos consejos.
     missing = [s for tag, s, _ in result["errors"] if tag == "delete"]
     extra = [h for tag, _, h in result["errors"] if tag == "insert"]
     changed = [(s, h) for tag, s, h in result["errors"] if tag == "replace"]
     flagged = [e for e in result["report"] if e.get("flagged")]
+    consonant_issues = []
+    for e in result["report"]:
+        for tipo, d in (e.get("consonants") or {}).items():
+            if not d["ok"]:
+                consonant_issues.append((e["word"], tipo))
 
     print("\nResumen:")
     if missing:
@@ -195,6 +232,16 @@ def print_report(result):
         print(f"  Vocal '{e['vowel']}' en '{e['word']}': {vowel_tip(e)}.")
     if len(flagged) > 2:
         print(f"  ({len(flagged) - 2} vocales más ligeramente desviadas, detalles arriba.)")
+    for word, tipo in consonant_issues[:3]:
+        if tipo == "rr":
+            print(f"  '{word}': la rr suena a r simple, hazla vibrar varias veces.")
+        elif tipo == "h":
+            print(f"  '{word}': no pronuncies la h al principio, es muda en español.")
+        else:
+            print(f"  '{word}': pronuncia la s final con claridad.")
+
     if not (missing or changed or extra):
-        print("  Muy bien, frase pronunciada con claridad." if not flagged
-              else "  La frase está bien, solo hay que pulir las vocales marcadas.")
+        if not flagged and not consonant_issues:
+            print("  Muy bien, frase pronunciada con claridad.")
+        else:
+            print("  La frase está bien, solo hay que pulir los puntos marcados.")
